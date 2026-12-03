@@ -39,14 +39,24 @@ bash run_ros2.sh                                                         # ROS 2
 
 See [src/simulations/ros2/README.md](src/simulations/ros2/README.md) for the ROS 2 setup.
 
-## Code
+## Code structure
 
-| Folder | Contents |
-|---|---|
-| `src/core/` | Chain-BnB and MDGS, independent of any simulator |
-| `src/simulations/` | Grid, AI2-THOR and ROS 2 adapters |
-| `native/` | C++ search and geometry kernels |
-| `maps/` | Maps and missions |
+The blocks A–H follow Fig. 1 of the paper.
+
+| Path | Block | Paper | Contents |
+|---|---|---|---|
+| `src/LLM/` | A–B | IV-D | Instruction → task DAG (LLM front end) |
+| `src/core/assignment.py` | C | V-A | Dependency chains, plan evaluation, greedy incumbent |
+| `src/core/assignment_cpp.py`, `native/chain_bnb/` | C | V-B | Chain-BnB search with its lower bounds (C++) |
+| `src/simulations/grid/app.py` | D | V-C | Dependency-aware parallel execution, event-triggered dispatch |
+| `src/core/coordination/dynamic_collision.py` | E | VI-A | Swept-disc conflict detection and conflict groups |
+| `src/core/dag_priority.py` | E | VI-A | Priority hypotheses H(R_h) |
+| `src/core/coordination/coordinator.py` | E | VI | Conflict-group snapshot, enabling robots, entry to MDGS |
+| `src/core/coordination/mdgs.py` | E, G, H | VI-B–D | Branch generation, clearance cost C_clear and Top-K, longest-path score, selection |
+| `src/core/coordination/clearance_geometry.py`, `native/grid_geometry/` | E | VI-B | Clearance margins, swept corridors and A* (C++) |
+| `src/core/coordination/dynamic_release.py`, `release_events.py`, `anticipated_delay.py` | F | VI-C | Branch prediction: release times, rank κ, delays within τ_hor |
+| `src/simulations/ai2thor/`, `src/simulations/ros2/` | — | VII-D | AI2-THOR and ROS 2 / Nav2 adapters |
+| `maps/`, `tools/maps/` | — | VII-A | Maps, missions and map tools |
 
 ## Citation
 
