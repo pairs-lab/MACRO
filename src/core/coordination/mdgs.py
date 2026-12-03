@@ -788,61 +788,17 @@ def _clearance_tree_prefixes(parent, settled, start, forbidden, centres,
                              clearance_cells, grid_size):
     """Evaluate the original route predicates once per shared tree prefix."""
     from .native_geometry import backend
-    from .clearance_geometry import context, MAX_BODY_TRANSITIONS
-    cache = context()
+    from .clearance_geometry import context
     native = backend()
-    if native is not None and len(centres) <= 63:
-        native_cache = None
-        if cache is not None:
-            if 'native_clearance_cache' not in cache:
-                cache['native_clearance_cache'] = native.new_clearance_cache()
-                cache['native_clearance_stats_reader'] = native.clearance_cache_stats
-            native_cache = cache['native_clearance_cache']
-        return native.clearance_prefixes(parent, settled, start, forbidden,
-                                          centres, clearance_cells, grid_size, native_cache)
-    epsilon = 1e-9
-    initial_mask = sum(1 << i for i, centre in enumerate(centres)
-                       if math.dist(start, centre) > clearance_cells)
-    # valid, has_exited, cleared-body mask, exact metric path length
-    prefixes = {start: (True, start not in forbidden, initial_mask, 0.0)}
-    transitions = cache.setdefault('clearance_body_transitions', {}) if cache is not None else None
-    body_signature = (tuple(centres), clearance_cells)
-    for cell in settled:
-        if cell == start:
-            continue
-        previous_cell = parent[cell]
-        valid, exited, mask, distance = prefixes[previous_cell]
-        distance += math.hypot(cell[0] - previous_cell[0],
-                               cell[1] - previous_cell[1]) * grid_size
-        if cell in forbidden:
-            valid = valid and not exited
-        else:
-            exited = True
-        if valid:
-            transition_key = (body_signature, previous_cell, cell, mask)
-            if transitions is not None and transition_key in transitions:
-                cache['clearance_stats']['body_hits'] += 1
-                valid, mask = transitions[transition_key]
-                prefixes[cell] = (valid, exited, mask, distance)
-                continue
-            if cache is not None:
-                cache['clearance_stats']['body_misses'] += 1
-            for i, centre in enumerate(centres):
-                current_distance = math.dist(cell, centre)
-                if mask & (1 << i):
-                    if current_distance <= clearance_cells + epsilon:
-                        valid = False
-                        break
-                else:
-                    if current_distance + epsilon < math.dist(previous_cell, centre):
-                        valid = False
-                        break
-                    if current_distance > clearance_cells + epsilon:
-                        mask |= 1 << i
-            if transitions is not None and len(transitions) < MAX_BODY_TRANSITIONS:
-                transitions[transition_key] = (valid, mask)
-        prefixes[cell] = (valid, exited, mask, distance)
-    return prefixes
+    cache = context()
+    native_cache = None
+    if cache is not None:
+        if 'native_clearance_cache' not in cache:
+            cache['native_clearance_cache'] = native.new_clearance_cache()
+            cache['native_clearance_stats_reader'] = native.clearance_cache_stats
+        native_cache = cache['native_clearance_cache']
+    return native.clearance_prefixes(parent, settled, start, forbidden,
+                                     centres, clearance_cells, grid_size, native_cache)
 
 
 def _clearance_candidates(

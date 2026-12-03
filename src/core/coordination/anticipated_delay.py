@@ -7,7 +7,6 @@ censored, not certified feasible or solved. This is a predictor, not MAPF.
 """
 from dataclasses import dataclass
 import math
-import os
 import time
 from .dynamic_collision import swept_separation
 
@@ -40,12 +39,6 @@ class ReservationTable:
     def __init__(self, segments, slot_s, horizon, robot_order=None):
         self.slot_s=slot_s; self.horizon=horizon; self.buckets={}
         self.robot_order = robot_order
-        # Experimental: focused checks improve, but end-to-end pilots have not
-        # established a gain. Keep the stable execution path as the default.
-        self._reuse_positions = os.environ.get('MARCO_RESERVATION_POSITION_CACHE', '0') == '1'
-        self._positions = {}
-        self.position_cache_hits = 0
-        self.position_cache_misses = 0
         for segment in segments:
             for slot in self.slots(segment.start, segment.end):
                 self.buckets.setdefault(slot, []).append(segment)
@@ -59,15 +52,7 @@ class ReservationTable:
         order = self.robot_order
         own_key = ((segment.task_start, segment.robot) if order is None else
                    (order.get(segment.robot, -1), segment.task_start, segment.robot))
-        # Only immutable reservation segments are cached across queries. Query
-        # segments are short-lived: cache their interpolation locally by time.
         own_position = segment.position
-        if self._reuse_positions:
-            query_positions = {}
-            def own_position(at):
-                if at not in query_positions:
-                    query_positions[at] = segment.position(at)
-                return query_positions[at]
         for slot in self.slots(segment.start,segment.end):
             for other in self.buckets.get(slot, ()):
                 if id(other) in seen or other.robot == segment.robot:
@@ -88,23 +73,9 @@ class ReservationTable:
                     if other_key > own_key:
                         continue
                 if swept_separation(own_position(begin),own_position(end),
-                                    (self._reservation_position(other, begin) if self._reuse_positions else other.position(begin)),
-                                    (self._reservation_position(other, end) if self._reuse_positions else other.position(end))) < clearance-1e-8:
+                                    other.position(begin),other.position(end)) < clearance-1e-8:
                     hits.append(other)
         return hits
-
-    def _reservation_position(self, segment, at):
-        # Every queried reservation remains strongly held by self.buckets for
-        # this table's lifetime, so its id cannot be recycled while cached.
-        key = (id(segment), at)
-        if key in self._positions:
-            self.position_cache_hits += 1
-            return self._positions[key]
-        self.position_cache_misses += 1
-        value = segment.position(at)
-        if len(self._positions) < 4096:
-            self._positions[key] = value
-        return value
 
 
 def project_trajectories(*, evaluation, robots, tasks, positions, speed,

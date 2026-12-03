@@ -44,22 +44,6 @@ def _prepare_polyline(path):
     return vertices, tuple(segments)
 
 
-def _distance_to_prepared_polyline(point, prepared):
-    """Same operations and float order as distance_to_polyline, without parsing."""
-    px, pz = _xz(point)
-    vertices, segments = prepared
-    if not vertices:
-        return math.inf
-    if len(vertices) == 1:
-        return math.hypot(px - vertices[0][0], pz - vertices[0][1])
-    best = math.inf
-    for ax, az, dx, dz, norm in segments:
-        ratio = 0.0 if norm <= 1e-12 else ((px - ax) * dx + (pz - az) * dz) / norm
-        ratio = max(0.0, min(1.0, ratio))
-        best = min(best, math.hypot(px - (ax + ratio * dx), pz - (az + ratio * dz)))
-    return best
-
-
 def goal_directed_yield_key(candidate):
     """Paper ordering: Cgd, release length, nominal-route deviation."""
     destination = candidate.get(

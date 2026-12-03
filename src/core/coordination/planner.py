@@ -21,23 +21,17 @@ def with_geometry_cache(function):
         if _GEOMETRY_CACHE.get() is not None:
             return function(*args, **kwargs)
         cache = {'values': {}, 'sets': {}, 'hits': 0, 'misses': 0}
-        import os
-        cache['clearance_reuse'] = os.environ.get('MARCO_CLEARANCE_REUSE', '1') != '0'
         cache['clearance_stats'] = {'corridor_hits': 0, 'corridor_misses': 0,
-                                    'margin_hits': 0, 'margin_misses': 0,
-                                    'body_hits': 0, 'body_misses': 0}
+                                    'margin_hits': 0, 'margin_misses': 0}
         token = _GEOMETRY_CACHE.set(cache)
         try:
             result = function(*args, **kwargs)
             if isinstance(result, dict) and 'search_stats' in result:
-                from .native_geometry import backend_info
-                result['search_stats']['geometry_backend'] = backend_info()
                 result['search_stats']['geometry_cache'] = {
                     'hits': cache['hits'], 'misses': cache['misses']}
                 if 'native_grid_stats' in cache:
                     result['search_stats']['native_grid_reuse'] = dict(cache['native_grid_stats'])
-                result['search_stats']['clearance_geometry_reuse'] = dict(
-                    enabled=cache['clearance_reuse'], **cache['clearance_stats'])
+                result['search_stats']['clearance_geometry_reuse'] = dict(cache['clearance_stats'])
                 if 'native_clearance_cache' in cache:
                     result['search_stats']['clearance_geometry_reuse']['native_body'] = (
                         cache['native_clearance_stats_reader'](cache['native_clearance_cache']))
@@ -73,7 +67,7 @@ def _copy_geometry_result(function_name, result):
 
 
 # Process-wide memo of the pure geometry functions below. A result depends
-# only on the frozen arguments (and the backend in the key), so reusing it
+# only on the frozen arguments, so reusing it
 # across conflict events cannot change any decision; the per-snapshot cache
 # remains the first level and keeps its own statistics.
 _PERSISTENT_GEOMETRY = {}
@@ -98,12 +92,7 @@ def _memoized_geometry(function):
         args = tuple(tuple(value) if isinstance(value, Iterator) else value for value in args)
         kwargs = {key: tuple(value) if isinstance(value, Iterator) else value
                   for key, value in kwargs.items()}
-        from .native_geometry import backend_info
-        geometry_backend = backend_info()
-        key = (function.__name__, geometry_backend['backend'],
-               geometry_backend['revision'], geometry_backend['native_astar'],
-               geometry_backend['native_grid_reuse'],
-               freeze(args), freeze(kwargs))
+        key = (function.__name__, freeze(args), freeze(kwargs))
         if cache is not None and key in cache['values']:
             cache['hits'] += 1
             return _copy_geometry_result(function.__name__, cache['values'][key])
@@ -150,56 +139,10 @@ def _heuristic(cell, goal):
 @_memoized_geometry
 def astar(free_cells, start, goal, dynamic_obstacles=()):
     """Return a shortest 8-connected path without cutting blocked corners."""
-    from .native_geometry import backend, backend_info, prepared_astar_grid
-    native = backend()
-    if native is not None and backend_info()['native_astar']:
-        grid = prepared_astar_grid(free_cells)
-        if grid is not free_cells:
-            # The body-aware kernel without bodies is this search: same queue
-            # order (f, g, x, z), move order, step costs and corner rule.
-            return native.astar_bodies(grid, start, goal, (), 1.0,
-                                       tuple(dynamic_obstacles))
-    blocked = set(dynamic_obstacles)
-    blocked.discard(start)
-    if start not in free_cells or goal not in free_cells or goal in blocked:
-        return None
-    queue = [(0.0, 0.0, start)]
-    costs = {start: 0.0}
-    parent = {}
-
-    while queue:
-        _, cost, current = heapq.heappop(queue)
-        if cost != costs.get(current):
-            continue
-        if current == goal:
-            path = [current]
-            while current in parent:
-                current = parent[current]
-                path.append(current)
-            path.reverse()
-            return path
-
-        for dx, dz, step_cost in _MOVES:
-            neighbor = (current[0] + dx, current[1] + dz)
-            if neighbor not in free_cells or neighbor in blocked:
-                continue
-            if dx and dz:
-                sides = (
-                    (current[0] + dx, current[1]),
-                    (current[0], current[1] + dz),
-                )
-                if any(side not in free_cells or side in blocked for side in sides):
-                    continue
-            next_cost = cost + step_cost
-            if next_cost >= costs.get(neighbor, math.inf):
-                continue
-            costs[neighbor] = next_cost
-            parent[neighbor] = current
-            heapq.heappush(
-                queue,
-                (next_cost + _heuristic(neighbor, goal), next_cost, neighbor),
-            )
-    return None
+    from .native_geometry import backend, prepared_grid
+    # The body-aware kernel without bodies is this search.
+    return backend().astar_bodies(prepared_grid(free_cells), start, goal, (), 1.0,
+                                  tuple(dynamic_obstacles))
 
 
 @_memoized_geometry
@@ -218,94 +161,9 @@ def _astar_around_robot_bodies(
     This avoids the false ``no path`` produced by treating the entire disc as
     blocked while the planning robot is already touching it.
     """
-    centres = tuple(robot_centres)
-    from .native_geometry import backend, backend_info, prepared_astar_grid
-    native = backend()
-    if native is not None and backend_info()['native_astar'] and len(centres) <= 63:
-        return native.astar_bodies(prepared_astar_grid(free_cells), start, goal,
-                                   centres, clearance_cells, extra_obstacles)
-    blocked = set(extra_obstacles)
-    blocked.discard(start)
-    if (
-        start not in free_cells
-        or goal not in free_cells
-        or goal in blocked
-        or clearance_cells <= 0
-    ):
-        return None
-
-    all_cleared = (1 << len(centres)) - 1
-    initial_mask = 0
-    for index, centre in enumerate(centres):
-        if math.dist(start, centre) > clearance_cells:
-            initial_mask |= 1 << index
-
-    initial_state = (start, initial_mask)
-    queue = [(_heuristic(start, goal), 0.0, start, initial_mask)]
-    costs = {initial_state: 0.0}
-    parent = {}
-    epsilon = 1e-9
-
-    while queue:
-        _, cost, current, cleared_mask = heapq.heappop(queue)
-        state = (current, cleared_mask)
-        if cost != costs.get(state):
-            continue
-        if current == goal and cleared_mask == all_cleared:
-            path = [current]
-            while state in parent:
-                state = parent[state]
-                path.append(state[0])
-            path.reverse()
-            return path
-
-        for dx, dz, step_cost in _MOVES:
-            neighbor = (current[0] + dx, current[1] + dz)
-            if neighbor not in free_cells or neighbor in blocked:
-                continue
-            if dx and dz:
-                sides = (
-                    (current[0] + dx, current[1]),
-                    (current[0], current[1] + dz),
-                )
-                if any(side not in free_cells or side in blocked for side in sides):
-                    continue
-
-            next_mask = cleared_mask
-            valid = True
-            for index, centre in enumerate(centres):
-                bit = 1 << index
-                next_distance = math.dist(neighbor, centre)
-                if cleared_mask & bit:
-                    if next_distance <= clearance_cells + epsilon:
-                        valid = False
-                        break
-                    continue
-                current_distance = math.dist(current, centre)
-                if next_distance <= current_distance + epsilon:
-                    valid = False
-                    break
-                if next_distance > clearance_cells + epsilon:
-                    next_mask |= bit
-            if not valid:
-                continue
-
-            next_state = (neighbor, next_mask)
-            next_cost = cost + step_cost
-            if next_cost >= costs.get(next_state, math.inf):
-                continue
-            costs[next_state] = next_cost
-            parent[next_state] = state
-            heapq.heappush(
-                queue,
-                (
-                    next_cost + _heuristic(neighbor, goal),
-                    next_cost,
-                    neighbor,
-                    next_mask,
-                ),
-            )
-    return None
+    from .native_geometry import backend, prepared_grid
+    return backend().astar_bodies(prepared_grid(free_cells), start, goal,
+                                  tuple(robot_centres), clearance_cells, extra_obstacles)
 
 
 def dynamic_replan_candidates(
@@ -420,53 +278,14 @@ def shortest_paths_to_any(
 @_memoized_geometry
 def shortest_path_tree_to_any(free_cells, start, goals, *,
                               dynamic_obstacles=(), path_count=3):
-    """Same Dijkstra ordering as shortest_paths_to_any, without path copies.
+    """Dijkstra tree from ``start`` until ``path_count`` goals are settled.
 
     Settled cells are returned parent-before-child for prefix validation.
     No feasibility-based pruning or alternative-parent selection is applied.
     """
     from .native_geometry import backend, prepared_grid
-    native = backend()
-    if native is not None:
-        grid = prepared_grid(free_cells)
-        return native.shortest_path_tree(grid, start, goals,
-                                         dynamic_obstacles, float(path_count))
-    blocked = set(dynamic_obstacles)
-    blocked.discard(start)
-    remaining_goals = set(goals) & set(free_cells) - blocked
-    if start not in free_cells or not remaining_goals or path_count <= 0:
-        return {}, [], []
-    queue = [(0.0, start)]
-    costs = {start: 0.0}
-    parent = {}
-    endpoints = []
-    settled = []
-    while queue and remaining_goals and len(endpoints) < path_count:
-        cost, current = heapq.heappop(queue)
-        if cost != costs.get(current):
-            continue
-        settled.append(current)
-        if current in remaining_goals:
-            endpoints.append(current)
-            remaining_goals.remove(current)
-        for dx, dz, step_cost in _MOVES:
-            neighbor = (current[0] + dx, current[1] + dz)
-            if neighbor not in free_cells or neighbor in blocked:
-                continue
-            if dx and dz:
-                sides = (
-                    (current[0] + dx, current[1]),
-                    (current[0], current[1] + dz),
-                )
-                if any(side not in free_cells or side in blocked for side in sides):
-                    continue
-            next_cost = cost + step_cost
-            if next_cost >= costs.get(neighbor, math.inf):
-                continue
-            costs[neighbor] = next_cost
-            parent[neighbor] = current
-            heapq.heappush(queue, (next_cost, neighbor))
-    return parent, endpoints, settled
+    return backend().shortest_path_tree(prepared_grid(free_cells), start, goals,
+                                        dynamic_obstacles, float(path_count))
 
 
 @_memoized_geometry

@@ -40,9 +40,12 @@ from core.coordination.release_events import (
 from core.models import RobotState
 from core.coordination.coordinator import (
     compute_conflict_plan, _make_release_refiner, _snapshot_remaining_path,
-    _all_robot_protected_paths, _route_clears_protected_corridors,
+    _all_robot_protected_paths, _route_clears_protected_corridors, resolve_with_grant,
 )
 from .navigation import GridDistanceOracle
+
+# Times the oldest priority grant may be overtaken before it is enforced.
+GRANT_PREEMPTION_LIMIT = 1
 from .renderer import GridRenderer
 
 
@@ -63,12 +66,16 @@ class GridSimulation(GridRenderer):
                  anticipated_delay_horizon=5., preserve_priority_corridor=True,
                  use_release_prediction=True, release_prediction_model="dynamic_events_guarded",
                  planner_workers=None, hypothesis_workers=1,
-                 allow_composed_clearance=True):
+                 allow_composed_clearance=True, use_grants=True,
+                 grant_preemption_limit=GRANT_PREEMPTION_LIMIT):
         if not isinstance(hypothesis_workers, int) or hypothesis_workers < 1:
             raise ValueError("hypothesis_workers must be a positive integer")
         self.hypothesis_workers = hypothesis_workers
         # Ablation switch: False keeps only single-robot interventions.
         self.allow_composed_clearance = bool(allow_composed_clearance)
+        # Liveness rule: the oldest priority grant is never revoked (MARCO only).
+        self.use_grants = bool(use_grants) and selection_policy == "marco"
+        self.grant_preemption_limit = int(grant_preemption_limit)
         if planner_workers is not None and planner_workers < 1:
             raise ValueError("planner_workers must be positive")
         if selection_policy not in {"marco", "local_distance", "local_delay", "reroute_only", "downstream_priority"}:
@@ -180,6 +187,9 @@ class GridSimulation(GridRenderer):
         self.active_resolutions = {}
         self._service_choice_cache = {}
         self._unresolved_conflicts = {}
+        self.grants = {}
+        self.grant_preemptions = {}
+        self.grant_stats = dict(granted=0, forced=0, overrides=0, preemptions=0, unresolved_holds=0)
         self._release_prediction_disabled = False
         self.service_decision_history = []
         self.resolution_history = []
@@ -595,6 +605,7 @@ class GridSimulation(GridRenderer):
             hypothesis_workers=getattr(self, "hypothesis_workers", 1),
             allow_composed_clearance=getattr(self, "allow_composed_clearance", True),
             non_enabling_robot_ids=self._reserved_robot_ids(),
+            forced_priority_id=self._grant_holder(participants),
 
             parallel_reserved_paths={
                 (rid, index): route for rid, routes in external_paths.items()
@@ -799,14 +810,14 @@ class GridSimulation(GridRenderer):
                     evaluate("service_reroute", worker, route)
         # Non-preemptive service is a feasibility constraint, not a priority rule.
         # The same selector compares all scored candidates and relocation leaves.
-        plan = mdgs_resolve(
+        resolve = lambda priority_ids, extra: mdgs_resolve(
             robots=cluster, dag_robots=self.robots,
-            priority_robot_ids=[r.robot_id for r in workers],
+            priority_robot_ids=priority_ids,
             participant_ids=key, tasks=self.tasks, task_status=self.task_status,
             objects=self.objects, navigation_cells=self.world.navigation_cells,
             robot_radius=self.world.robot_radius, grid_size=self.world.grid_size,
             speed_cells_per_second=self.steps_per_second,
-            additional_candidates=candidates,
+            additional_candidates=extra,
             fixed_robot_ids=[r.robot_id for r in acting],
             allow_composed_clearance=getattr(self, "allow_composed_clearance", True),
             external_protected_paths={
@@ -838,6 +849,8 @@ class GridSimulation(GridRenderer):
                 self, "incremental_dag_evaluation", True
             ),
         )
+        plan = resolve_with_grant(resolve, tuple(r.robot_id for r in workers),
+                                  candidates, self._grant_holder(key))
         self._record_conflict(plan, key)
         stats = plan["search_stats"]
         audit = dict(
@@ -996,6 +1009,7 @@ class GridSimulation(GridRenderer):
         if self.selection_policy == "reroute_only":
             return False
         key = tuple(sorted(robot_ids))
+        self.grant_stats["unresolved_holds"] += 1
         self._unresolved_conflicts[key] = self._team_signature()
         print(f"Unresolved conflict for {', '.join(key)}; holding under the guard")
         return True
@@ -1036,6 +1050,7 @@ class GridSimulation(GridRenderer):
                 hypothesis_workers=getattr(self, "hypothesis_workers", 1),
                 allow_composed_clearance=getattr(self, "allow_composed_clearance", True),
                 non_enabling_robot_ids=self._reserved_robot_ids(),
+                forced_priority_id=self._grant_holder(robot.robot_id for robot in cluster),
             )
         except (RuntimeError, TimeoutError) as error:
             error.stats = {**diagnostics, **getattr(error, "stats", {}),
@@ -1055,7 +1070,44 @@ class GridSimulation(GridRenderer):
             failure_reason=str(error), search_stats=deepcopy(getattr(error, "stats", {})),
         ))
 
+    def _oldest_grant(self, robot_ids):
+        holders = [r for r in robot_ids if r in getattr(self, "grants", {})]
+        return min(holders, key=self.grants.get) if holders else None
+
+    def _grant_holder(self, robot_ids):
+        """Grant holder of R_c whose priority must be enforced, or None.
+
+        The oldest grant may be overtaken at most ``grant_preemption_limit``
+        times before its holder starts its action (bounded waiting); after
+        that only its hypothesis is searched.
+        """
+        holder = self._oldest_grant(robot_ids)
+        if holder is None or self.grant_preemptions.get(holder, 0) < self.grant_preemption_limit:
+            return None
+        return holder
+
+    def _update_grants(self, plan, participants):
+        """Count overtakings of the oldest grant; the new priority robot keeps
+        the first grant it received."""
+        if not getattr(self, "use_grants", False):
+            return
+        if plan.get("grant_forced"):
+            self.grant_stats["forced"] += 1
+        if plan.get("grant_override"):
+            self.grant_stats["overrides"] += 1
+        robot_id = plan.get("priority_robot")
+        holder = self._oldest_grant(participants)
+        if holder is not None and robot_id not in (None, holder):
+            self.grant_preemptions[holder] = self.grant_preemptions.get(holder, 0) + 1
+            self.grant_stats["preemptions"] += 1
+        if robot_id is None or self._robot(robot_id).current_task is None:
+            return
+        if robot_id not in self.grants:
+            self.grant_stats["granted"] += 1
+            self.grants[robot_id] = (self.simulation_time_s, robot_id)
+
     def _record_conflict(self, plan, participants):
+        self._update_grants(plan, participants)
         if plan.get("search_stats",{}).get("release_prediction",{}).get("status")=="fallback":
             self._release_prediction_disabled=True
         self.conflict_events.append(dict(
@@ -1564,6 +1616,8 @@ class GridSimulation(GridRenderer):
 
     def _begin_action(self, robot):
         task = robot.current_task
+        getattr(self, "grants", {}).pop(robot.robot_id, None)
+        getattr(self, "grant_preemptions", {}).pop(robot.robot_id, None)
         robot.phase = "acting"
         robot.action_remaining = (
             robot.interrupted_action_remaining

@@ -107,6 +107,7 @@ def compute_conflict_plan(
     execution_candidate_refiner=None,
     allow_composed_clearance=True,
     non_enabling_robot_ids=(),
+    forced_priority_id=None,
     local_resolution_time_evaluator,
 ):
     """Plan from immutable snapshots without touching live simulation state.
@@ -206,10 +207,11 @@ def compute_conflict_plan(
             "generated_candidates": len(additional_candidates),
             "planning_wall_time_s": time.perf_counter() - started}
         return selected
-    plan = mdgs_resolve(
+    worker_ids = tuple(robot.robot_id for robot in workers)
+    resolve = lambda priority_ids, extra: mdgs_resolve(
         robots=cluster,
         dag_robots=dag_robots,
-        priority_robot_ids=(robot.robot_id for robot in workers),
+        priority_robot_ids=priority_ids,
         participant_ids=(robot.robot_id for robot in cluster),
         tasks=tasks,
         task_status=task_status,
@@ -218,7 +220,7 @@ def compute_conflict_plan(
         robot_radius=robot_radius,
         grid_size=grid_size,
         speed_cells_per_second=speed_cells_per_second,
-        additional_candidates=additional_candidates,
+        additional_candidates=extra,
         external_protected_paths=external_protected_paths,
         selection_policy=selection_policy,
         planning_timeout_s=planning_timeout_s,
@@ -245,7 +247,38 @@ def compute_conflict_plan(
             if allow_composed_clearance else ()
         ),
     )
+    plan = resolve_with_grant(resolve, worker_ids, additional_candidates, forced_priority_id)
     plan["search_stats"]["planning_wall_time_s"] = time.perf_counter() - started
+    return plan
+
+
+def resolve_with_grant(resolve, worker_ids, candidates, forced_priority_id):
+    """Search only H(forced_priority_id) when the oldest grant holder is in R_c.
+
+    The grant holder keeps its priority: only its hypothesis is searched and
+    every additional candidate that would make it yield is dropped. If that
+    restricted search yields no branch, the full hypothesis set is searched
+    and the plan is marked ``grant_override`` (the liveness argument assumes
+    this never happens).
+    """
+    if forced_priority_id is None:
+        return resolve(worker_ids, candidates)
+    if forced_priority_id not in worker_ids:
+        plan = resolve(worker_ids, candidates)
+        if plan is not None:
+            plan["grant_override"] = forced_priority_id
+        return plan
+    kept = [c for c in candidates if c.get("priority_robot") in (None, forced_priority_id)]
+    try:
+        plan = resolve((forced_priority_id,), kept)
+    except (RuntimeError, TimeoutError):
+        plan = None
+    if plan is not None and plan.get("priority_robot") in (None, forced_priority_id):
+        plan["grant_forced"] = forced_priority_id
+        return plan
+    plan = resolve(worker_ids, candidates)
+    if plan is not None:
+        plan["grant_override"] = forced_priority_id
     return plan
 
 

@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 // No fast-math: heap ordering, strict relaxation and clearance epsilon must
@@ -176,6 +177,104 @@ static PyObject* tree(PyObject*, PyObject* args) {
     } catch (...) { return failure(); }
 }
 
+// Body masks. Up to 63 bodies use one machine word; more use a vector whose
+// first word is the most significant, so that its lexicographic order is the
+// numeric order of the corresponding Python integer (heap tie-breaks).
+using WideMask = std::vector<uint64_t>;
+static size_t mask_words(size_t n) { return std::max<size_t>(1, (n+63)/64); }
+static void mask_init(uint64_t& m, size_t) { m=0; }
+static void mask_init(WideMask& m, size_t n) { m.assign(mask_words(n),0); }
+static bool mask_has(uint64_t m, size_t i) { return (m>>i) & 1u; }
+static bool mask_has(const WideMask& m, size_t i) { return (m[m.size()-1-i/64]>>(i%64)) & 1u; }
+static void mask_add(uint64_t& m, size_t i) { m |= uint64_t(1)<<i; }
+static void mask_add(WideMask& m, size_t i) { m[m.size()-1-i/64] |= uint64_t(1)<<(i%64); }
+static PyObject* mask_value(uint64_t m) { return PyLong_FromUnsignedLongLong(m); }
+static PyObject* mask_value(const WideMask& m) {
+    PyObject* result=PyLong_FromLong(0);
+    for (uint64_t word:m) {
+        if (!result) return nullptr;
+        Ref shift(PyLong_FromLong(64)), part(PyLong_FromUnsignedLongLong(word));
+        Ref shifted(shift.p && part.p ? PyNumber_Lshift(result,shift.p) : nullptr);
+        Py_DECREF(result);
+        result=shifted.p ? PyNumber_Or(shifted.p,part.p) : nullptr;
+    }
+    return result;
+}
+static std::vector<std::pair<double,double>> centre_points(PyObject* object) {
+    Ref seq(PySequence_Fast(object,"expected centres")); checked(seq.p);
+    std::vector<std::pair<double,double>> centres;
+    for (Py_ssize_t i=0;i<PySequence_Fast_GET_SIZE(seq.p);++i) {
+        Ref centre(PySequence_Fast(PySequence_Fast_GET_ITEM(seq.p,i),"expected centre"));
+        checked(centre.p && PySequence_Fast_GET_SIZE(centre.p)==2);
+        double x=PyFloat_AsDouble(PySequence_Fast_GET_ITEM(centre.p,0));
+        double y=PyFloat_AsDouble(PySequence_Fast_GET_ITEM(centre.p,1));
+        checked(!PyErr_Occurred()); centres.emplace_back(x,y);
+    }
+    return centres;
+}
+
+template <class Mask>
+static PyObject* prefixes_with(const std::map<Cell,Cell>& parent, const std::vector<Cell>& visits,
+                               const std::set<Cell>& forbidden, Cell start,
+                               const std::vector<std::pair<double,double>>& centres,
+                               double clearance, double grid, BodyCache* cache,
+                               std::map<EdgeKey,std::pair<bool,uint64_t>>* transitions) {
+    auto separation=[](Cell p, std::pair<double,double> c) {
+        return std::hypot(double(p.first)-c.first,double(p.second)-c.second);
+    };
+    struct Prefix { bool valid,exited; Mask mask; double distance; };
+    Mask initial; mask_init(initial,centres.size());
+    for (size_t i=0;i<centres.size();++i) if (separation(start,centres[i])>clearance) mask_add(initial,i);
+    std::map<Cell,Prefix> result{{start,{true,!forbidden.count(start),initial,0.}}};
+    for (Cell p:visits) {
+        if (p==start) continue;
+        Cell previous=parent.at(p); Prefix state=result.at(previous);
+        state.distance += std::hypot(double(p.first-previous.first),double(p.second-previous.second))*grid;
+        if (forbidden.count(p)) state.valid=state.valid && !state.exited;
+        else state.exited=true;
+        if (state.valid) {
+            bool hit=false;
+            if constexpr (std::is_same_v<Mask,uint64_t>) {
+                if (transitions) {
+                    auto found=transitions->find(EdgeKey{previous.first,previous.second,p.first,p.second,state.mask});
+                    if (found!=transitions->end()) {
+                        hit=true; ++cache->hits;
+                        state.valid=found->second.first; state.mask=found->second.second;
+                    }
+                }
+            }
+            if (!hit) {
+                if (cache) ++cache->misses;
+                Mask before=state.mask;
+                for (size_t i=0;i<centres.size();++i) {
+                    double d=separation(p,centres[i]);
+                    if (mask_has(state.mask,i)) {
+                        if (d<=clearance+1e-9) {state.valid=false;break;}
+                    } else {
+                        if (d+1e-9<separation(previous,centres[i])) {state.valid=false;break;}
+                        if (d>clearance+1e-9) mask_add(state.mask,i);
+                    }
+                }
+                if constexpr (std::is_same_v<Mask,uint64_t>) {
+                    if (transitions && cache->entries<32768) {
+                        (*transitions)[EdgeKey{previous.first,previous.second,p.first,p.second,before}]=
+                            {state.valid,state.mask};
+                        ++cache->entries;
+                    }
+                }
+            }
+        }
+        result[p]=state;
+    }
+    Ref output(PyDict_New()); checked(output.p);
+    for (const auto& [p,s]:result) {
+        Ref k(point(p)), v(Py_BuildValue("(OONd)",s.valid ? Py_True:Py_False,
+                                       s.exited ? Py_True:Py_False,mask_value(s.mask),s.distance));
+        checked(k.p && v.p && PyDict_SetItem(output.p,k.p,v.p)==0);
+    }
+    return Py_NewRef(output.p);
+}
+
 static PyObject* prefixes(PyObject*, PyObject* args) {
     PyObject *parent_object,*settled_object,*start_object,*forbidden_object,*centres_object;
     PyObject* cache_object=Py_None;
@@ -190,76 +289,97 @@ static PyObject* prefixes(PyObject*, PyObject* args) {
         auto visits=cells(settled_object), blocked=cells(forbidden_object);
         std::set<Cell> forbidden(blocked.begin(),blocked.end());
         Cell start=cell(start_object);
-        Ref centres_seq(PySequence_Fast(centres_object,"expected centres")); checked(centres_seq.p);
-        checked(PySequence_Fast_GET_SIZE(centres_seq.p) <= 63);
-        std::vector<std::pair<double,double>> centres;
-        for (Py_ssize_t i=0;i<PySequence_Fast_GET_SIZE(centres_seq.p);++i) {
-            Ref centre(PySequence_Fast(PySequence_Fast_GET_ITEM(centres_seq.p,i),"expected centre"));
-            checked(centre.p && PySequence_Fast_GET_SIZE(centre.p)==2);
-            double x=PyFloat_AsDouble(PySequence_Fast_GET_ITEM(centre.p,0));
-            double y=PyFloat_AsDouble(PySequence_Fast_GET_ITEM(centre.p,1));
-            checked(!PyErr_Occurred()); centres.emplace_back(x,y);
-        }
-        auto separation=[](Cell p, std::pair<double,double> c) {
-            return std::hypot(double(p.first)-c.first,double(p.second)-c.second);
-        };
+        auto centres=centre_points(centres_object);
+        if (centres.size()>63)
+            return prefixes_with<WideMask>(parent,visits,forbidden,start,centres,clearance,grid,nullptr,nullptr);
         BodyCache* cache=nullptr;
         std::map<EdgeKey,std::pair<bool,uint64_t>>* transitions=nullptr;
         if (cache_object!=Py_None) {
             cache=static_cast<BodyCache*>(PyCapsule_GetPointer(cache_object,CACHE_NAME));
             checked(cache);
-            BodyKey key{centres,clearance};
-            auto found=cache->groups.find(key);
+            BodyKey body{centres,clearance};
+            auto found=cache->groups.find(body);
             if (found!=cache->groups.end()) transitions=&found->second;
-            else if (cache->groups.size()<64) transitions=&cache->groups[key];
+            else if (cache->groups.size()<64) transitions=&cache->groups[body];
         }
-        struct Prefix { bool valid,exited; uint64_t mask; double distance; };
-        uint64_t initial=0;
-        for (size_t i=0;i<centres.size();++i) if (separation(start,centres[i])>clearance) initial |= uint64_t(1)<<i;
-        std::map<Cell,Prefix> result{{start,{true,!forbidden.count(start),initial,0.}}};
-        for (Cell p:visits) {
-            if (p==start) continue;
-            Cell previous=parent.at(p); Prefix state=result.at(previous);
-            state.distance += std::hypot(double(p.first-previous.first),double(p.second-previous.second))*grid;
-            if (forbidden.count(p)) state.valid=state.valid && !state.exited;
-            else state.exited=true;
-            if (state.valid) {
-              EdgeKey edge{previous.first,previous.second,p.first,p.second,state.mask};
-              bool hit=false;
-              if (transitions) {
-                  auto found=transitions->find(edge);
-                  if (found!=transitions->end()) {
-                      hit=true; ++cache->hits;
-                      state.valid=found->second.first; state.mask=found->second.second;
-                  }
-              }
-              if (!hit) {
-               if (cache) ++cache->misses;
-               for (size_t i=0;i<centres.size();++i) {
-                double d=separation(p,centres[i]); uint64_t bit=uint64_t(1)<<i;
-                if (state.mask & bit) {
-                    if (d<=clearance+1e-9) {state.valid=false;break;}
-                } else {
-                    if (d+1e-9<separation(previous,centres[i])) {state.valid=false;break;}
-                    if (d>clearance+1e-9) state.mask |= bit;
-                }
-               }
-               if (transitions && cache->entries<32768) {
-                   (*transitions)[edge]={state.valid,state.mask}; ++cache->entries;
-               }
-              }
-            }
-            result[p]=state;
-        }
-        Ref output(PyDict_New()); checked(output.p);
-        for (auto [p,s]:result) {
-            Ref k(point(p)), v(Py_BuildValue("(OOKd)",s.valid ? Py_True:Py_False,
-                                           s.exited ? Py_True:Py_False,
-                                           static_cast<unsigned long long>(s.mask),s.distance));
-            checked(k.p && v.p && PyDict_SetItem(output.p,k.p,v.p)==0);
-        }
-        return Py_NewRef(output.p);
+        return prefixes_with<uint64_t>(parent,visits,forbidden,start,centres,clearance,grid,cache,transitions);
     } catch (...) {return failure();}
+}
+
+template <class Mask>
+static PyObject* astar_bodies_with(const NativeGrid* grid, const std::set<Cell>& free,
+                                   const std::set<Cell>& blocked, Cell start, Cell goal,
+                                   const std::vector<std::pair<double,double>>& centres,
+                                   double clearance) {
+    auto distance=[](Cell p,std::pair<double,double> c) {
+        return std::hypot(double(p.first)-c.first,double(p.second)-c.second);
+    };
+    auto heuristic=[goal](Cell p) {
+        double dx=std::abs(double(goal.first-p.first)), dy=std::abs(double(goal.second-p.second));
+        return std::max(dx,dy)+(std::sqrt(2.)-1.)*std::min(dx,dy);
+    };
+    Mask initial_mask, all_cleared;
+    mask_init(initial_mask,centres.size()); mask_init(all_cleared,centres.size());
+    for (size_t i=0;i<centres.size();++i) {
+        mask_add(all_cleared,i);
+        if (distance(start,centres[i])>clearance) mask_add(initial_mask,i);
+    }
+    using State=std::tuple<long,long,Mask>;
+    using Entry=std::tuple<double,double,long,long,Mask>;
+    std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
+    queue.emplace(heuristic(start),0.,start.first,start.second,initial_mask);
+    std::map<State,double> costs{{State{start.first,start.second,initial_mask},0.}};
+    std::map<State,State> parent;
+    const long moves[][2]={{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{-1,1},{1,-1},{1,1}};
+    while (!queue.empty()) {
+        auto [f,cost,x,y,mask]=queue.top(); queue.pop();
+        State state{x,y,mask}; Cell current{x,y};
+        if (cost!=costs.at(state)) continue;
+        if (current==goal && mask==all_cleared) {
+            std::vector<Cell> path{current};
+            while (parent.count(state)) {
+                state=parent.at(state);
+                path.emplace_back(std::get<0>(state),std::get<1>(state));
+            }
+            std::reverse(path.begin(),path.end());
+            return points(path);
+        }
+        auto expand=[&](Cell next,bool diagonal) {
+            Mask next_mask=mask; bool valid=true;
+            for (size_t i=0;i<centres.size();++i) {
+                double next_distance=distance(next,centres[i]);
+                if (mask_has(mask,i)) {
+                    if (next_distance<=clearance+1e-9) {valid=false;break;}
+                    continue;
+                }
+                // Unlike clearance prefix validation, continuation A*
+                // requires STRICT outward progress while still touching.
+                if (next_distance<=distance(current,centres[i])+1e-9) {valid=false;break;}
+                if (next_distance>clearance+1e-9) mask_add(next_mask,i);
+            }
+            if (!valid) return;
+            State next_state{next.first,next.second,next_mask};
+            double next_cost=cost+(diagonal ? std::sqrt(2.):1.);
+            auto old=costs.find(next_state);
+            if (old!=costs.end() && next_cost>=old->second) return;
+            costs[next_state]=next_cost; parent[next_state]=state;
+            queue.emplace(next_cost+heuristic(next),next_cost,next.first,next.second,next_mask);
+        };
+        if (grid) {
+            for (const auto& edge:grid->neighbors.at(current)) {
+                if (blocked.count(edge.next) || (edge.diagonal &&
+                    (blocked.count(edge.side1) || blocked.count(edge.side2)))) continue;
+                expand(edge.next,edge.diagonal);
+            }
+        } else for (auto& move:moves) {
+            long dx=move[0],dy=move[1]; Cell next{x+dx,y+dy};
+            if (!free.count(next) || blocked.count(next)) continue;
+            if (dx && dy && (!free.count({x+dx,y}) || blocked.count({x+dx,y}) ||
+                             !free.count({x,y+dy}) || blocked.count({x,y+dy}))) continue;
+            expand(next,dx && dy);
+        }
+    }
+    Py_RETURN_NONE;
 }
 
 static PyObject* astar_bodies(PyObject*,PyObject* args) {
@@ -283,84 +403,10 @@ static PyObject* astar_bodies(PyObject*,PyObject* args) {
         std::set<Cell> blocked(blocked_vector.begin(),blocked_vector.end());
         Cell start=cell(start_object), goal=cell(goal_object); blocked.erase(start);
         if (!free.count(start) || !free.count(goal) || blocked.count(goal) || clearance<=0) Py_RETURN_NONE;
-        Ref seq(PySequence_Fast(centres_object,"expected centres")); checked(seq.p);
-        checked(PySequence_Fast_GET_SIZE(seq.p)<=63);
-        std::vector<std::pair<double,double>> centres;
-        for (Py_ssize_t i=0;i<PySequence_Fast_GET_SIZE(seq.p);++i) {
-            Ref c(PySequence_Fast(PySequence_Fast_GET_ITEM(seq.p,i),"expected centre"));
-            checked(c.p && PySequence_Fast_GET_SIZE(c.p)==2);
-            double x=PyFloat_AsDouble(PySequence_Fast_GET_ITEM(c.p,0));
-            double y=PyFloat_AsDouble(PySequence_Fast_GET_ITEM(c.p,1));
-            checked(!PyErr_Occurred()); centres.emplace_back(x,y);
-        }
-        auto distance=[](Cell p,std::pair<double,double> c) {
-            return std::hypot(double(p.first)-c.first,double(p.second)-c.second);
-        };
-        auto heuristic=[goal](Cell p) {
-            double dx=std::abs(double(goal.first-p.first)), dy=std::abs(double(goal.second-p.second));
-            return std::max(dx,dy)+(std::sqrt(2.)-1.)*std::min(dx,dy);
-        };
-        uint64_t initial_mask=0, all_cleared=(uint64_t(1)<<centres.size())-1;
-        for (size_t i=0;i<centres.size();++i)
-            if (distance(start,centres[i])>clearance) initial_mask |= uint64_t(1)<<i;
-        using State=std::tuple<long,long,uint64_t>;
-        using Entry=std::tuple<double,double,long,long,uint64_t>;
-        State initial{start.first,start.second,initial_mask};
-        std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
-        queue.emplace(heuristic(start),0.,start.first,start.second,initial_mask);
-        std::map<State,double> costs{{initial,0.}};
-        std::map<State,State> parent;
-        const long moves[][2]={{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{-1,1},{1,-1},{1,1}};
-        while (!queue.empty()) {
-            auto [f,cost,x,y,mask]=queue.top(); queue.pop();
-            State state{x,y,mask}; Cell current{x,y};
-            if (cost!=costs.at(state)) continue;
-            if (current==goal && mask==all_cleared) {
-                std::vector<Cell> path{current};
-                while (parent.count(state)) {
-                    state=parent.at(state);
-                    path.emplace_back(std::get<0>(state),std::get<1>(state));
-                }
-                std::reverse(path.begin(),path.end());
-                return points(path);
-            }
-            auto expand=[&](Cell next,bool diagonal) {
-                uint64_t next_mask=mask; bool valid=true;
-                for (size_t i=0;i<centres.size();++i) {
-                    uint64_t bit=uint64_t(1)<<i;
-                    double next_distance=distance(next,centres[i]);
-                    if (mask & bit) {
-                        if (next_distance<=clearance+1e-9) {valid=false;break;}
-                        continue;
-                    }
-                    // Unlike clearance prefix validation, continuation A*
-                    // requires STRICT outward progress while still touching.
-                    if (next_distance<=distance(current,centres[i])+1e-9) {valid=false;break;}
-                    if (next_distance>clearance+1e-9) next_mask |= bit;
-                }
-                if (!valid) return;
-                State next_state{next.first,next.second,next_mask};
-                double next_cost=cost+(diagonal ? std::sqrt(2.):1.);
-                auto old=costs.find(next_state);
-                if (old!=costs.end() && next_cost>=old->second) return;
-                costs[next_state]=next_cost; parent[next_state]=state;
-                queue.emplace(next_cost+heuristic(next),next_cost,next.first,next.second,next_mask);
-            };
-            if (grid) {
-                for (const auto& edge:grid->neighbors.at(current)) {
-                    if (blocked.count(edge.next) || (edge.diagonal &&
-                        (blocked.count(edge.side1) || blocked.count(edge.side2)))) continue;
-                    expand(edge.next,edge.diagonal);
-                }
-            } else for (auto& move:moves) {
-                long dx=move[0],dy=move[1]; Cell next{x+dx,y+dy};
-                if (!free.count(next) || blocked.count(next)) continue;
-                if (dx && dy && (!free.count({x+dx,y}) || blocked.count({x+dx,y}) ||
-                                 !free.count({x,y+dy}) || blocked.count({x,y+dy}))) continue;
-                expand(next,dx && dy);
-            }
-        }
-        Py_RETURN_NONE;
+        auto centres=centre_points(centres_object);
+        if (centres.size()>63)
+            return astar_bodies_with<WideMask>(grid,free,blocked,start,goal,centres,clearance);
+        return astar_bodies_with<uint64_t>(grid,free,blocked,start,goal,centres,clearance);
     } catch (...) {return failure();}
 }
 
@@ -443,6 +489,6 @@ static PyMethodDef methods[]={
 static PyModuleDef module={PyModuleDef_HEAD_INIT,"_grid_geometry_native",nullptr,-1,methods};
 PyMODINIT_FUNC PyInit__grid_geometry_native() {
     PyObject* m=PyModule_Create(&module);
-    if (m) PyModule_AddStringConstant(m,"revision","grid-geometry-v6");
+    if (m) PyModule_AddStringConstant(m,"revision","grid-geometry-v7");
     return m;
 }

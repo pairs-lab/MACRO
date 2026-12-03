@@ -1,14 +1,13 @@
-"""Optional C++ Chain/Atomic BnB with frozen endpoint-aware transitions.
+"""Chain-BnB (Sec. VI) in C++ with frozen endpoint-aware transitions.
 
 Only the search is native. DAG/capability/ownership metadata and navigation
-are compiled with the same helpers as the Python and MILP implementations.
-No Python navigation callbacks are made in the native DFS.
+are compiled in Python; the native DFS makes no Python navigation callbacks.
 """
 import math
 import time
 
 from .assignment import (
-    DEFAULT_SERVICE_TIME, _coalesce_owner_chains, _chain_object_names, _greedy_assignment,
+    DEFAULT_SERVICE_TIME, _coalesce_owner_chains, _greedy_assignment,
     _robot_value, evaluate_plan,
 )
 from .assignment_milp import compile_navigation
@@ -30,32 +29,14 @@ def require_native():
 
 
 def prepare_native_problem(tasks, distance, robot_speed=1.0,
-                           service_time=DEFAULT_SERVICE_TIME, search_mode="chain_bnb"):
-    if search_mode not in {"chain_bnb", "task_bnb"}:
-        raise ValueError(f"Unknown native search mode: {search_mode}")
+                           service_time=DEFAULT_SERVICE_TIME):
     metadata, states, arcs = compile_navigation(
         tasks, distance, robot_speed, service_time, restrict_chain_transitions=True)
     ordered = metadata["ordered_tasks"]
     task_index = {t["id"]: i for i, t in enumerate(ordered)}
     robots = list(states)
     robot_index = {r: i for i, r in enumerate(robots)}
-    owner_keys, owner_index = [], {}
-    if search_mode == "chain_bnb":
-        groups = _coalesce_owner_chains(metadata)
-        owner_keys = [[] for _ in groups]
-    else:
-        # Reproduce Atomic Python's task units, original-chain ordering,
-        # capability intersections and deferred ownership checks exactly.
-        # Navigation preparation is common to both native modes, but Atomic
-        # does not contract ownership-linked decision variables.
-        groups = []
-        for ci, chain in enumerate(metadata["chains"]):
-            for t in chain["tasks"]:
-                unit = dict(chain, task_ids=[t["id"]], tasks=[t],
-                            duration_by_robot=metadata["service_durations"][t["id"]])
-                groups.append(unit)
-                keys = [("object", name) for name in _chain_object_names(unit)] + [("chain", ci)]
-                owner_keys.append([owner_index.setdefault(key, len(owner_index)) for key in keys])
+    groups = _coalesce_owner_chains(metadata)
     speeds = [_robot_value(robot_speed, r, "robot_speed") for r in robots]
     candidates = [[robot_index[r] for r in t["candidate"]] for t in ordered]
     services = [[metadata["service_durations"][t["id"]].get(r, 0.) for r in robots]
@@ -103,8 +84,8 @@ def prepare_native_problem(tasks, distance, robot_speed=1.0,
         parents=[[task_index[p] for p in t["node"]] for t in ordered],
         candidates=candidates, services=services, speeds=speeds, routes=routes,
         groups=[[task_index[tid] for tid in c["task_ids"]] for c in groups],
-        group_owner_keys=owner_keys, owner_count=len(owner_index),
-        use_exact_prefix=search_mode == "chain_bnb",
+        group_owner_keys=[[] for _ in groups], owner_count=0,
+        use_exact_prefix=True,
         group_candidates=[[robot_index[r] for r in c["candidates"]] for c in groups],
         group_durations=[[c["duration_by_robot"].get(r, 0.) for r in robots] for c in groups],
         pair=pair, first=first, has_positions=[bool(positions.get(t["id"])) for t in ordered],
@@ -120,21 +101,21 @@ def prepare_native_problem(tasks, distance, robot_speed=1.0,
     return problem, metadata, groups, robots
 
 
-def _optimize_bnb_cpp(tasks, distance, robot_speed=1.0,
-                      service_time=DEFAULT_SERVICE_TIME, diagnostics=None,
-                      time_limit=None, search_mode="chain_bnb"):
+def optimize_chain_bnb_cpp(tasks, distance, robot_speed=1.0,
+                           service_time=DEFAULT_SERVICE_TIME, diagnostics=None,
+                           time_limit=None):
     native = require_native()
     if time_limit is not None and (not math.isfinite(time_limit) or time_limit <= 0):
         raise ValueError("time_limit must be finite and positive")
     started = time.perf_counter()
     problem, metadata, groups, robots = prepare_native_problem(
-        tasks, distance, robot_speed, service_time, search_mode=search_mode)
+        tasks, distance, robot_speed, service_time)
     stats = diagnostics if diagnostics is not None else {}
     stats.update(
-        implementation_revision=CPP_REVISION, backend="cpp", search_mode=search_mode,
+        implementation_revision=CPP_REVISION, backend="cpp", search_mode="chain_bnb",
         task_chain_count=len(groups), original_chain_count=len(metadata["chains"]),
-        owner_groups_merged=len(metadata["chains"])-len(groups) if search_mode == "chain_bnb" else 0,
-        exact_prefix_bound=search_mode == "chain_bnb",
+        owner_groups_merged=len(metadata["chains"])-len(groups),
+        exact_prefix_bound=True,
         chain_order=[c["task_ids"] for c in groups],
         raw_combinations=math.prod(len(t["candidate"]) for t in tasks),
         chain_combinations=math.prod(len(c["candidates"]) for c in groups),
@@ -169,16 +150,3 @@ def _optimize_bnb_cpp(tasks, distance, robot_speed=1.0,
                 tasks=[dict(id=t["id"], action=t["action"], object=t["object"],
                             target=t.get("target", ""), node=t["node"].copy()) for t in tasks])
 
-
-def optimize_chain_bnb_cpp(tasks, distance, robot_speed=1.0,
-                           service_time=DEFAULT_SERVICE_TIME, diagnostics=None,
-                           time_limit=None):
-    return _optimize_bnb_cpp(tasks, distance, robot_speed, service_time,
-                            diagnostics, time_limit, search_mode="chain_bnb")
-
-
-def optimize_atomic_bnb_cpp(tasks, distance, robot_speed=1.0,
-                            service_time=DEFAULT_SERVICE_TIME, diagnostics=None,
-                            time_limit=None):
-    return _optimize_bnb_cpp(tasks, distance, robot_speed, service_time,
-                            diagnostics, time_limit, search_mode="task_bnb")

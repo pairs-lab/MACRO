@@ -1,96 +1,61 @@
-# MARCO: DAG-Aware Multi-Robot Coordination
+# MARCO: Mission-Aware Runtime Coordination over Task Graphs for Multi-Robot Systems
 
-Shared task-DAG assignment and online coordination algorithms with separate Grid 2D, AI2-THOR, and ROS 2 / Gazebo adapters.
+**IEEE Transactions on Automation Science and Engineering (under review)** | [Paper (coming soon)]()
 
-## Install
+When robots meet in a narrow passage, MARCO decides who waits or moves aside by the effect on the
+whole mission, not only on the robots involved.
 
-Python 3.10 or newer is recommended. Run commands from the repository root.
+- **Chain-BnB** assigns the dependency chains of a task graph to the robots before execution.
+- **MDGS** resolves each conflict online: it builds a few complete resolutions (wait, reroute, or
+  several robots moving aside in turn), predicts the remaining mission time of each, and executes
+  the best one.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
+## Installation
 
-For optional C++ acceleration, install a C++17 compiler and build the native modules:
-
-```bash
-python -m pip install setuptools wheel pybind11
-python -m pip install --no-build-isolation ./native/chain_bnb
-python -m pip install --no-build-isolation ./native/grid_geometry
-```
-
-## Run a grid mission
+Tested on Ubuntu 22.04 with Python 3.10. A C++17 compiler is required.
 
 ```bash
-python main.py map1 scene1 --policy marco --release-prediction-model dynamic_events_guarded
+git clone https://github.com/pairs-lab/MACRO.git && cd MACRO
+pip install -r requirements.txt pybind11
+pip install --no-build-isolation ./native/chain_bnb ./native/grid_geometry
 ```
 
-The guarded prediction configuration is the only supported MARCO timing model and is enabled by default. Robots execute their assigned tasks concurrently, respecting dependencies. When paths conflict, the coordinator generates bounded interventions, predicts their timing effects, and evaluates the remaining mission DAG. Online repairs are not globally optimal plans.
-
-View a scenario or edit its base map:
+## Run
 
 ```bash
-python main.py map1 scene1 --map-only
-python main.py map1 scene1 --edit
-python main.py --help
+python main.py map1 scene1                                # Rooms 1-4: map1-map4, scene1-scene5
+python main.py map3 scene1 --policy local_distance        # a baseline selection rule
+python main.py map5 scene1 --speed 1 --planner-workers 1  # T-junction demo
 ```
 
-For creating maps and changing robot/object positions, see [Map tools](tools/maps/README.md).
+Space pauses, R restarts, Q quits. See `python main.py --help` for all options.
 
-### T-junction demo
+## Other environments
 
 ```bash
-python main.py map5 scene1 --speed 1 --planner-workers 1
-python main.py map5 scene2 --speed 1 --planner-workers 1
+pip install -r requirements-ai2thor.txt && python run_ai2thor.py map1   # AI2-THOR
+bash run_ros2.sh                                                         # ROS 2 / Nav2 in Gazebo
 ```
 
-Two robots exchange sides while a third occupies the clearance branch. The algorithm selects the priority and clearance moves online. See [scenario details](maps/map5/README.md).
+See [src/simulations/ros2/README.md](src/simulations/ros2/README.md) for the ROS 2 setup.
 
-## AI2-THOR (optional)
+## Code
 
-Requires a graphical environment and a working Unity installation/runtime.
+| Folder | Contents |
+|---|---|
+| `src/core/` | Chain-BnB and MDGS, independent of any simulator |
+| `src/simulations/` | Grid, AI2-THOR and ROS 2 adapters |
+| `native/` | C++ search and geometry kernels |
+| `maps/` | Maps and missions |
 
-```bash
-python -m pip install -r requirements-ai2thor.txt
-python run_ai2thor.py map1 --validate-only
-python run_ai2thor.py map6 --view-only
-python run_ai2thor.py --help
+## Citation
+
+```bibtex
+@article{marco2026,
+  title   = {{MARCO}: Mission-Aware Runtime Coordination over Task Graphs for Multi-Robot Systems},
+  author  = {},
+  journal = {IEEE Transactions on Automation Science and Engineering},
+  year    = {2026},
+  note    = {under review}
+}
 ```
-
-This adapter uses simulator-specific navigation and execution; it is separate from the grid simulator. Optional language-model features require a locally configured API key. Never commit credentials.
-
-## ROS 2 / Gazebo (optional)
-
-The current three-robot scenario uses Nav2, AMCL and a shared RViz window. It requires ROS 2 Humble, Gazebo Classic and an external robot-model package. See [ROS setup and launch](src/simulations/ros2/README.md) before running:
-
-```bash
-bash run_ros2.sh
-```
-
-This is a simulation adapter, not a validated physical-robot deployment. Its controller-aware navigation timing model is separate from the grid task-DAG timing model.
-
-## Project layout
-
-| Directory | Contents |
-| --- | --- |
-| `src/core/` | Shared assignment solvers and robot state schema. |
-| `src/core/coordination/` | Geometry, search, prediction and DAG timing; no simulator imports. |
-| `src/simulations/grid/` | Grid world loading, execution and display. |
-| `src/simulations/ai2thor/` | AI2-THOR adapter. |
-| `src/simulations/ros2/` | ROS / Nav2 execution adapter and current three-robot scenario. |
-| `tools/maps/` | Map creation, editing and export utilities. |
-| `maps/`, `maps_ai2thor/` | Example maps and mission configurations. |
-| `native/` | Optional C++ acceleration modules. |
-
-Generated outputs, local datasets and credentials are excluded by `.gitignore`.
-
-The adapters retain their environment-specific execution semantics. Sharing the core does not imply identical controllers or prediction models across the three environments.
-
-## Source-only export
-
-```bash
-python scripts/create_source_archive.py dist/marco-source.tar.gz
-```
-
-The archive contains the publishable source tree, without Git history or local research artifacts. Review its contents before distribution.

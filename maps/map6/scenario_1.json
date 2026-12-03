@@ -1,0 +1,610 @@
+{
+ "base_world": "map.json",
+ "description": "Five robots, two jobs each, crossing the room through its interior.",
+ "robots": [
+  {
+   "id": "R1",
+   "start_cell": [
+    5,
+    5
+   ],
+   "color_bgr": [
+    50,
+    80,
+    240
+   ]
+  },
+  {
+   "id": "R2",
+   "start_cell": [
+    64,
+    4
+   ],
+   "color_bgr": [
+    235,
+    140,
+    30
+   ]
+  },
+  {
+   "id": "R3",
+   "start_cell": [
+    64,
+    64
+   ],
+   "color_bgr": [
+    60,
+    190,
+    70
+   ]
+  },
+  {
+   "id": "R4",
+   "start_cell": [
+    4,
+    64
+   ],
+   "color_bgr": [
+    180,
+    60,
+    160
+   ]
+  },
+  {
+   "id": "R5",
+   "start_cell": [
+    47,
+    31
+   ],
+   "color_bgr": [
+    40,
+    40,
+    40
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "name": "item1",
+   "cell": [
+    44,
+    33
+   ],
+   "interaction_cells": [
+    [
+     44,
+     33
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop1",
+   "cell": [
+    57,
+    64
+   ],
+   "interaction_cells": [
+    [
+     57,
+     64
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item2",
+   "cell": [
+    26,
+    44
+   ],
+   "interaction_cells": [
+    [
+     26,
+     44
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop2",
+   "cell": [
+    8,
+    24
+   ],
+   "interaction_cells": [
+    [
+     8,
+     24
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item3",
+   "cell": [
+    27,
+    46
+   ],
+   "interaction_cells": [
+    [
+     27,
+     46
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop3",
+   "cell": [
+    6,
+    46
+   ],
+   "interaction_cells": [
+    [
+     6,
+     46
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item4",
+   "cell": [
+    44,
+    47
+   ],
+   "interaction_cells": [
+    [
+     44,
+     47
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop4",
+   "cell": [
+    62,
+    20
+   ],
+   "interaction_cells": [
+    [
+     62,
+     20
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item5",
+   "cell": [
+    28,
+    32
+   ],
+   "interaction_cells": [
+    [
+     28,
+     32
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop5",
+   "cell": [
+    46,
+    4
+   ],
+   "interaction_cells": [
+    [
+     46,
+     4
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item6",
+   "cell": [
+    41,
+    22
+   ],
+   "interaction_cells": [
+    [
+     41,
+     22
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop6",
+   "cell": [
+    50,
+    64
+   ],
+   "interaction_cells": [
+    [
+     50,
+     64
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item7",
+   "cell": [
+    49,
+    47
+   ],
+   "interaction_cells": [
+    [
+     49,
+     47
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop7",
+   "cell": [
+    17,
+    4
+   ],
+   "interaction_cells": [
+    [
+     17,
+     4
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item8",
+   "cell": [
+    29,
+    24
+   ],
+   "interaction_cells": [
+    [
+     29,
+     24
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop8",
+   "cell": [
+    14,
+    64
+   ],
+   "interaction_cells": [
+    [
+     14,
+     64
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item9",
+   "cell": [
+    28,
+    18
+   ],
+   "interaction_cells": [
+    [
+     28,
+     18
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop9",
+   "cell": [
+    64,
+    24
+   ],
+   "interaction_cells": [
+    [
+     64,
+     24
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "item10",
+   "cell": [
+    14,
+    46
+   ],
+   "interaction_cells": [
+    [
+     14,
+     46
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  },
+  {
+   "name": "drop10",
+   "cell": [
+    60,
+    47
+   ],
+   "interaction_cells": [
+    [
+     60,
+     47
+    ]
+   ],
+   "radius_cells": 1,
+   "blocking": false
+  }
+ ],
+ "tasks": [
+  {
+   "id": 1,
+   "candidate": [
+    "R1"
+   ],
+   "action": "pick",
+   "object": "item1",
+   "duration": 1.0,
+   "node": []
+  },
+  {
+   "id": 2,
+   "candidate": [
+    "R1"
+   ],
+   "action": "place",
+   "object": "item1",
+   "target": "drop1",
+   "duration": 1.0,
+   "node": [
+    1
+   ]
+  },
+  {
+   "id": 3,
+   "candidate": [
+    "R1"
+   ],
+   "action": "pick",
+   "object": "item2",
+   "duration": 1.0,
+   "node": [
+    2
+   ]
+  },
+  {
+   "id": 4,
+   "candidate": [
+    "R1"
+   ],
+   "action": "place",
+   "object": "item2",
+   "target": "drop2",
+   "duration": 1.0,
+   "node": [
+    3
+   ]
+  },
+  {
+   "id": 5,
+   "candidate": [
+    "R2"
+   ],
+   "action": "pick",
+   "object": "item3",
+   "duration": 1.0,
+   "node": []
+  },
+  {
+   "id": 6,
+   "candidate": [
+    "R2"
+   ],
+   "action": "place",
+   "object": "item3",
+   "target": "drop3",
+   "duration": 1.0,
+   "node": [
+    5
+   ]
+  },
+  {
+   "id": 7,
+   "candidate": [
+    "R2"
+   ],
+   "action": "pick",
+   "object": "item4",
+   "duration": 1.0,
+   "node": [
+    6
+   ]
+  },
+  {
+   "id": 8,
+   "candidate": [
+    "R2"
+   ],
+   "action": "place",
+   "object": "item4",
+   "target": "drop4",
+   "duration": 1.0,
+   "node": [
+    7
+   ]
+  },
+  {
+   "id": 9,
+   "candidate": [
+    "R3"
+   ],
+   "action": "pick",
+   "object": "item5",
+   "duration": 1.0,
+   "node": []
+  },
+  {
+   "id": 10,
+   "candidate": [
+    "R3"
+   ],
+   "action": "place",
+   "object": "item5",
+   "target": "drop5",
+   "duration": 1.0,
+   "node": [
+    9
+   ]
+  },
+  {
+   "id": 11,
+   "candidate": [
+    "R3"
+   ],
+   "action": "pick",
+   "object": "item6",
+   "duration": 1.0,
+   "node": [
+    10
+   ]
+  },
+  {
+   "id": 12,
+   "candidate": [
+    "R3"
+   ],
+   "action": "place",
+   "object": "item6",
+   "target": "drop6",
+   "duration": 1.0,
+   "node": [
+    11
+   ]
+  },
+  {
+   "id": 13,
+   "candidate": [
+    "R4"
+   ],
+   "action": "pick",
+   "object": "item7",
+   "duration": 1.0,
+   "node": []
+  },
+  {
+   "id": 14,
+   "candidate": [
+    "R4"
+   ],
+   "action": "place",
+   "object": "item7",
+   "target": "drop7",
+   "duration": 1.0,
+   "node": [
+    13
+   ]
+  },
+  {
+   "id": 15,
+   "candidate": [
+    "R4"
+   ],
+   "action": "pick",
+   "object": "item8",
+   "duration": 1.0,
+   "node": [
+    14
+   ]
+  },
+  {
+   "id": 16,
+   "candidate": [
+    "R4"
+   ],
+   "action": "place",
+   "object": "item8",
+   "target": "drop8",
+   "duration": 1.0,
+   "node": [
+    15
+   ]
+  },
+  {
+   "id": 17,
+   "candidate": [
+    "R5"
+   ],
+   "action": "pick",
+   "object": "item9",
+   "duration": 1.0,
+   "node": []
+  },
+  {
+   "id": 18,
+   "candidate": [
+    "R5"
+   ],
+   "action": "place",
+   "object": "item9",
+   "target": "drop9",
+   "duration": 1.0,
+   "node": [
+    17
+   ]
+  },
+  {
+   "id": 19,
+   "candidate": [
+    "R5"
+   ],
+   "action": "pick",
+   "object": "item10",
+   "duration": 1.0,
+   "node": [
+    18
+   ]
+  },
+  {
+   "id": 20,
+   "candidate": [
+    "R5"
+   ],
+   "action": "place",
+   "object": "item10",
+   "target": "drop10",
+   "duration": 1.0,
+   "node": [
+    19
+   ]
+  }
+ ]
+}

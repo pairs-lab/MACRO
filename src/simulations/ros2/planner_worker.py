@@ -16,7 +16,7 @@ class PlannerWorker:
                 [os.environ.get('MARCO_PYTHON', sys.executable),
                  str(planner_script or root/'three_robot_t/planner.py'),'--worker'],
                 env={**os.environ,'DEMO_REPORT_DIR':str(report),
-                     'DEMO_ROBOT_RADIUS':str(radius),'MARCO_GEOMETRY_BACKEND':'cpp'},
+                     'DEMO_ROBOT_RADIUS':str(radius)},
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,bufsize=0)
         except Exception:
             self.log.close();raise

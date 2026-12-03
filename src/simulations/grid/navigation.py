@@ -97,18 +97,3 @@ class GridDistanceOracle:
         self._cache[cache_key] = result
         return result
 
-    def prepare_assignment_routes(self, ordered_tasks):
-        """Freeze task-specific predictions once for repeated leaf evaluation."""
-        self.begin_prediction()
-        destinations = {}
-        for task in ordered_tasks:
-            location = task.get("target") if task["action"] == "place" else task["object"]
-            destinations[task["id"]] = (location, dict(self.predicted_objects[location]))
-            self.finish_predicted_task(task)
-
-        def route(task_id, robot_id, start):
-            location, destination = destinations[task_id]
-            return self._plan_destination(robot_id, location,
-                self.starts[robot_id] if start is None else start, destination)
-        return route
-
