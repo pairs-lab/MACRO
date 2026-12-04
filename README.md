@@ -2,6 +2,8 @@
 
 **IEEE Transactions on Automation Science and Engineering (under review)** | [Paper (coming soon)]()
 
+<p align="center"><img src="media/overview.png" alt="MARCO overview" width="432"></p>
+
 When robots meet in a narrow passage, MARCO decides who waits or moves aside by the effect on the
 whole mission, not only on the robots involved.
 
